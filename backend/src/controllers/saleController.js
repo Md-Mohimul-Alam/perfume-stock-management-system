@@ -2117,6 +2117,7 @@ const restoreMaterial = async ({
    RESTORE BOTTLE
 ======================================== */
 
+
 const restoreBottle = async ({
   bottleId,
   quantity,
@@ -2126,19 +2127,14 @@ const restoreBottle = async ({
     {
       _id: bottleId,
     },
-    [
-      {
-        $set: {
-          currentStock: {
-            $add: [
-              { $ifNull: ['$currentStock', 0] },
-              Number(quantity),
-            ],
-          },
-          isStockOut: false,
-        },
+    {
+      $inc: {
+        currentStock: Number(quantity),
       },
-    ],
+      $set: {
+        isStockOut: false,
+      },
+    },
     {
       session,
     }
@@ -2153,6 +2149,7 @@ const restoreBottle = async ({
     throw error;
   }
 };
+
 
 
 /* ========================================
