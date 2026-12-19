@@ -255,7 +255,10 @@ const syncPurchaseTransaction = async ({
   }
 
   if (transactions.length > 0) {
-    await Transaction.create(transactions, { session });
+    await Transaction.create(transactions, {
+      session,
+      ordered: true,
+    });
   }
 };
 
