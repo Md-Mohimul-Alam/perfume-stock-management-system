@@ -1,11 +1,11 @@
-
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import API from '../../api/axios';
 import {
   Plus, Search, Eye, Edit, Trash2, X,
   CheckCircle, AlertCircle, Upload,
-  PlusCircle, MinusCircle
+  PlusCircle, MinusCircle, CreditCard,
+  History, Wallet
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import toast from 'react-hot-toast';
@@ -16,7 +16,8 @@ const PurchaseList = () => {
 
   const [filter, setFilter] = useState({
     itemType: '',
-    supplier: ''
+    supplier: '',
+    paymentStatus: ''
   });
 
   const [search, setSearch] = useState('');
@@ -27,6 +28,16 @@ const PurchaseList = () => {
 
   const [showDetailsModal, setShowDetailsModal] = useState(false);
   const [selectedPurchase, setSelectedPurchase] = useState(null);
+
+  // Payment state
+  const [showPaymentForm, setShowPaymentForm] = useState(false);
+  const [paymentLoading, setPaymentLoading] = useState(false);
+  const [paymentForm, setPaymentForm] = useState({
+    amount: '',
+    method: 'Cash',
+    paymentDate: new Date().toISOString().slice(0, 10),
+    note: ''
+  });
 
   // Edit state
   const [showEditModal, setShowEditModal] = useState(false);
@@ -56,7 +67,9 @@ const PurchaseList = () => {
   const [summary, setSummary] = useState({
     totalMaterialCost: 0,
     totalBottleCost: 0,
-    grandTotal: 0
+    grandTotal: 0,
+    totalPaid: 0,
+    totalOutstanding: 0
   });
 
   // --------------------------------------------------
@@ -70,9 +83,11 @@ const PurchaseList = () => {
 
   const getId = (value) => {
     if (!value) return '';
+
     if (typeof value === 'object') {
       return String(value._id || value.id || '');
     }
+
     return String(value);
   };
 
@@ -88,7 +103,10 @@ const PurchaseList = () => {
   };
 
   const formatMoney = (value) => {
-    return toNumber(value).toFixed(2);
+    return toNumber(value).toLocaleString('en-BD', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2
+    });
   };
 
   const formatDate = (value) => {
@@ -98,7 +116,11 @@ const PurchaseList = () => {
 
     if (Number.isNaN(date.getTime())) return '-';
 
-    return date.toLocaleDateString();
+    return date.toLocaleDateString('en-GB', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric'
+    });
   };
 
   const getDateInputValue = (value) => {
@@ -118,7 +140,6 @@ const PurchaseList = () => {
   const getSpreadsheetDate = (value) => {
     if (!value) return new Date();
 
-    // Excel serial date
     if (typeof value === 'number') {
       const parsed = XLSX.SSF.parse_date_code(value);
 
@@ -139,6 +160,79 @@ const PurchaseList = () => {
     const date = new Date(value);
 
     return Number.isNaN(date.getTime()) ? null : date;
+  };
+
+  // Legacy purchases without paidAmount are considered fully paid.
+  const getPaidAmount = (purchase) => {
+    if (
+      purchase?.calculatedPaidAmount !== undefined &&
+      purchase?.calculatedPaidAmount !== null
+    ) {
+      return toNumber(purchase.calculatedPaidAmount);
+    }
+
+    if (
+      purchase?.paidAmount === undefined ||
+      purchase?.paidAmount === null
+    ) {
+      return toNumber(purchase?.totalAmount);
+    }
+
+    return toNumber(purchase.paidAmount);
+  };
+
+  const getOutstandingAmount = (purchase) => {
+    if (
+      purchase?.outstandingAmount !== undefined &&
+      purchase?.outstandingAmount !== null
+    ) {
+      return Math.max(0, toNumber(purchase.outstandingAmount));
+    }
+
+    return Math.max(
+      0,
+      toNumber(purchase?.totalAmount) - getPaidAmount(purchase)
+    );
+  };
+
+  const getPaymentStatus = (purchase) => {
+    if (purchase?.paymentStatus) {
+      return purchase.paymentStatus;
+    }
+
+    const total = toNumber(purchase?.totalAmount);
+    const paid = getPaidAmount(purchase);
+
+    if (paid <= 0) return 'unpaid';
+    if (paid >= total) return 'paid';
+
+    return 'partial';
+  };
+
+  const getPaymentStatusStyle = (status) => {
+    switch (status) {
+      case 'paid':
+        return 'bg-green-100 text-green-700 border-green-200';
+
+      case 'partial':
+        return 'bg-amber-100 text-amber-700 border-amber-200';
+
+      default:
+        return 'bg-red-100 text-red-700 border-red-200';
+    }
+  };
+
+  const getPaymentStatusLabel = (status) => {
+    switch (status) {
+      case 'paid':
+        return 'Paid';
+
+      case 'partial':
+        return 'Partially Paid';
+
+      default:
+        return 'Unpaid';
+    }
   };
 
   const getItemSearchLabel = (itemType, itemId) => {
@@ -198,6 +292,8 @@ const PurchaseList = () => {
   const calculateSummary = (data) => {
     let materialCost = 0;
     let bottleCost = 0;
+    let totalPaid = 0;
+    let totalOutstanding = 0;
 
     (Array.isArray(data) ? data : []).forEach(purchase => {
       (purchase.items || []).forEach(item => {
@@ -209,12 +305,17 @@ const PurchaseList = () => {
           bottleCost += cost;
         }
       });
+
+      totalPaid += getPaidAmount(purchase);
+      totalOutstanding += getOutstandingAmount(purchase);
     });
 
     setSummary({
       totalMaterialCost: materialCost,
       totalBottleCost: bottleCost,
-      grandTotal: materialCost + bottleCost
+      grandTotal: materialCost + bottleCost,
+      totalPaid,
+      totalOutstanding
     });
   };
 
@@ -285,9 +386,111 @@ const PurchaseList = () => {
 
       setSelectedPurchase(data);
       setShowDetailsModal(true);
+      setShowPaymentForm(false);
+
+      setPaymentForm({
+        amount: '',
+        method: 'Cash',
+        paymentDate: new Date().toISOString().slice(0, 10),
+        note: ''
+      });
     } catch (error) {
       console.error('Failed to load purchase details:', error);
       toast.error('Failed to load purchase details');
+    }
+  };
+
+  // --------------------------------------------------
+  // Record supplier payment
+  // --------------------------------------------------
+
+  const openPaymentForm = () => {
+    if (!selectedPurchase) return;
+
+    const outstanding = getOutstandingAmount(selectedPurchase);
+
+    if (outstanding <= 0) {
+      toast.error('This purchase is already fully paid');
+      return;
+    }
+
+    setPaymentForm({
+      amount: outstanding.toFixed(2),
+      method: 'Cash',
+      paymentDate: new Date().toISOString().slice(0, 10),
+      note: ''
+    });
+
+    setShowPaymentForm(true);
+  };
+
+  const handlePaymentSubmit = async (event) => {
+    event.preventDefault();
+
+    if (!selectedPurchase) return;
+
+    const amount = Number(paymentForm.amount);
+    const outstanding = getOutstandingAmount(selectedPurchase);
+
+    if (!Number.isFinite(amount) || amount <= 0) {
+      toast.error('Enter a valid payment amount');
+      return;
+    }
+
+    if (amount > outstanding + 0.001) {
+      toast.error(
+        `Payment cannot exceed the outstanding amount of ৳${formatMoney(outstanding)}`
+      );
+      return;
+    }
+
+    if (!paymentForm.paymentDate) {
+      toast.error('Please select a payment date');
+      return;
+    }
+
+    setPaymentLoading(true);
+
+    try {
+      const { data } = await API.post(
+        `/purchases/${selectedPurchase._id}/payments`,
+        {
+          amount,
+          method: paymentForm.method,
+          paymentDate: paymentForm.paymentDate,
+          note: paymentForm.note.trim()
+        }
+      );
+
+      if (!data?.purchase) {
+        throw new Error('Updated purchase information was not returned');
+      }
+
+      setSelectedPurchase(data.purchase);
+      setShowPaymentForm(false);
+
+      setPaymentForm({
+        amount: '',
+        method: 'Cash',
+        paymentDate: new Date().toISOString().slice(0, 10),
+        note: ''
+      });
+
+      toast.success(
+        data.message || 'Payment recorded successfully'
+      );
+
+      await fetchPurchases();
+    } catch (error) {
+      console.error('Payment recording failed:', error);
+
+      toast.error(
+        error.response?.data?.message ||
+        error.message ||
+        'Failed to record payment'
+      );
+    } finally {
+      setPaymentLoading(false);
     }
   };
 
@@ -374,10 +577,8 @@ const PurchaseList = () => {
       } else if (field === 'quantity' || field === 'costPerUnit') {
         item[field] = value === '' ? '' : Math.max(0, Number(value));
 
-        const quantity = toNumber(item.quantity);
-        const cost = toNumber(item.costPerUnit);
-
-        item.totalCost = quantity * cost;
+        item.totalCost =
+          toNumber(item.quantity) * toNumber(item.costPerUnit);
       }
 
       newItems[index] = item;
@@ -880,6 +1081,13 @@ const PurchaseList = () => {
       );
     }
 
+    if (filter.paymentStatus) {
+      filtered = filtered.filter(
+        purchase =>
+          getPaymentStatus(purchase) === filter.paymentStatus
+      );
+    }
+
     if (search.trim()) {
       const lowerSearch = search.trim().toLowerCase();
 
@@ -915,12 +1123,13 @@ const PurchaseList = () => {
 
         if (dateRange.start) {
           const start = new Date(`${dateRange.start}T00:00:00`);
+
           if (purchaseDate < start) return false;
         }
 
         if (dateRange.end) {
-          // Include the entire selected end date.
           const end = new Date(`${dateRange.end}T23:59:59.999`);
+
           if (purchaseDate > end) return false;
         }
 
@@ -947,7 +1156,8 @@ const PurchaseList = () => {
   const clearFilters = () => {
     setFilter({
       itemType: '',
-      supplier: ''
+      supplier: '',
+      paymentStatus: ''
     });
 
     setSearch('');
@@ -973,7 +1183,7 @@ const PurchaseList = () => {
           </h1>
 
           <p className="text-gray-500 text-sm">
-            Track all raw material and bottle purchases
+            Track purchases, supplier payments and outstanding balances
           </p>
         </div>
 
@@ -1001,14 +1211,14 @@ const PurchaseList = () => {
       </div>
 
       {/* Summary Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 mb-6">
 
         <div className="bg-white rounded-2xl shadow-sm border border-gray-200 p-4">
           <p className="text-xs text-gray-500 uppercase tracking-wider">
             Raw Materials Cost
           </p>
 
-          <p className="text-xl sm:text-2xl font-bold text-amber-600">
+          <p className="text-xl font-bold text-amber-600 mt-1">
             ৳{formatMoney(summary.totalMaterialCost)}
           </p>
         </div>
@@ -1018,7 +1228,7 @@ const PurchaseList = () => {
             Bottles Cost
           </p>
 
-          <p className="text-xl sm:text-2xl font-bold text-blue-600">
+          <p className="text-xl font-bold text-blue-600 mt-1">
             ৳{formatMoney(summary.totalBottleCost)}
           </p>
         </div>
@@ -1028,8 +1238,28 @@ const PurchaseList = () => {
             Total Purchase Cost
           </p>
 
-          <p className="text-xl sm:text-2xl font-bold text-green-600">
+          <p className="text-xl font-bold text-gray-800 mt-1">
             ৳{formatMoney(summary.grandTotal)}
+          </p>
+        </div>
+
+        <div className="bg-white rounded-2xl shadow-sm border border-gray-200 p-4">
+          <p className="text-xs text-gray-500 uppercase tracking-wider">
+            Total Paid
+          </p>
+
+          <p className="text-xl font-bold text-green-600 mt-1">
+            ৳{formatMoney(summary.totalPaid)}
+          </p>
+        </div>
+
+        <div className="bg-white rounded-2xl shadow-sm border border-gray-200 p-4">
+          <p className="text-xs text-gray-500 uppercase tracking-wider">
+            Outstanding
+          </p>
+
+          <p className="text-xl font-bold text-red-600 mt-1">
+            ৳{formatMoney(summary.totalOutstanding)}
           </p>
         </div>
 
@@ -1074,9 +1304,31 @@ const PurchaseList = () => {
             }
             className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-amber-500 outline-none bg-white text-sm"
           >
-            <option value="">All</option>
+            <option value="">All Types</option>
             <option value="RawMaterial">Raw Materials</option>
             <option value="Bottle">Bottles</option>
+          </select>
+        </div>
+
+        <div className="min-w-[140px] sm:min-w-[150px]">
+          <label className="block text-sm font-medium text-gray-700 mb-1">
+            Payment Status
+          </label>
+
+          <select
+            value={filter.paymentStatus}
+            onChange={event =>
+              setFilter(previous => ({
+                ...previous,
+                paymentStatus: event.target.value
+              }))
+            }
+            className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-amber-500 outline-none bg-white text-sm"
+          >
+            <option value="">All Payments</option>
+            <option value="paid">Paid</option>
+            <option value="partial">Partially Paid</option>
+            <option value="unpaid">Unpaid</option>
           </select>
         </div>
 
@@ -1168,27 +1420,39 @@ const PurchaseList = () => {
 
             <thead className="bg-gray-50">
               <tr>
-                <th className="px-4 sm:px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
                   Invoice
                 </th>
 
-                <th className="px-4 sm:px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
                   Supplier
                 </th>
 
-                <th className="px-4 sm:px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
                   Type
                 </th>
 
-                <th className="px-4 sm:px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Total (৳)
+                <th className="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">
+                  Total
                 </th>
 
-                <th className="px-4 sm:px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                <th className="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">
+                  Paid
+                </th>
+
+                <th className="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">
+                  Due
+                </th>
+
+                <th className="px-4 py-3 text-center text-xs font-medium text-gray-500 uppercase tracking-wider">
+                  Payment
+                </th>
+
+                <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
                   Date
                 </th>
 
-                <th className="px-4 sm:px-6 py-3 text-center text-xs font-medium text-gray-500 uppercase tracking-wider">
+                <th className="px-4 py-3 text-center text-xs font-medium text-gray-500 uppercase tracking-wider">
                   Actions
                 </th>
               </tr>
@@ -1224,20 +1488,24 @@ const PurchaseList = () => {
                       0
                     );
 
+                const paidAmount = getPaidAmount(purchase);
+                const outstanding = getOutstandingAmount(purchase);
+                const paymentStatus = getPaymentStatus(purchase);
+
                 return (
                   <tr
                     key={purchase._id}
                     className="hover:bg-gray-50 transition"
                   >
-                    <td className="px-4 sm:px-6 py-3 sm:py-4 font-medium text-gray-800 text-sm">
+                    <td className="px-4 py-4 font-medium text-gray-800 text-sm whitespace-nowrap">
                       {purchase.invoiceNo || '-'}
                     </td>
 
-                    <td className="px-4 sm:px-6 py-3 sm:py-4 text-sm">
+                    <td className="px-4 py-4 text-sm">
                       {purchase.supplier || '-'}
                     </td>
 
-                    <td className="px-4 sm:px-6 py-3 sm:py-4">
+                    <td className="px-4 py-4">
                       <span
                         className={`px-2 py-1 rounded-full text-xs font-medium whitespace-nowrap ${
                           typeLabel === 'Raw Material'
@@ -1251,21 +1519,37 @@ const PurchaseList = () => {
                       </span>
                     </td>
 
-                    <td className="px-4 sm:px-6 py-3 sm:py-4 text-right font-semibold text-amber-600 text-sm">
+                    <td className="px-4 py-4 text-right font-semibold text-gray-800 text-sm whitespace-nowrap">
                       ৳{formatMoney(purchaseTotal)}
                     </td>
 
-                    <td className="px-4 sm:px-6 py-3 sm:py-4 text-gray-600 text-sm whitespace-nowrap">
+                    <td className="px-4 py-4 text-right font-semibold text-green-600 text-sm whitespace-nowrap">
+                      ৳{formatMoney(paidAmount)}
+                    </td>
+
+                    <td className="px-4 py-4 text-right font-semibold text-red-600 text-sm whitespace-nowrap">
+                      ৳{formatMoney(outstanding)}
+                    </td>
+
+                    <td className="px-4 py-4 text-center">
+                      <span
+                        className={`inline-flex px-2.5 py-1 rounded-full border text-xs font-semibold whitespace-nowrap ${getPaymentStatusStyle(paymentStatus)}`}
+                      >
+                        {getPaymentStatusLabel(paymentStatus)}
+                      </span>
+                    </td>
+
+                    <td className="px-4 py-4 text-gray-600 text-sm whitespace-nowrap">
                       {formatDate(purchase.purchaseDate)}
                     </td>
 
-                    <td className="px-4 sm:px-6 py-3 sm:py-4 text-center">
-                      <div className="flex justify-center items-center gap-1 sm:gap-2">
+                    <td className="px-4 py-4 text-center">
+                      <div className="flex justify-center items-center gap-2">
 
                         <button
                           onClick={() => viewDetails(purchase._id)}
                           className="text-blue-600 hover:text-blue-800 transition p-1"
-                          title="View Details"
+                          title="View Details and Payments"
                         >
                           <Eye size={18} />
                         </button>
@@ -1300,7 +1584,7 @@ const PurchaseList = () => {
               {filteredPurchases.length === 0 && (
                 <tr>
                   <td
-                    colSpan="6"
+                    colSpan="9"
                     className="text-center py-8 text-gray-400"
                   >
                     No purchases found
@@ -1314,168 +1598,551 @@ const PurchaseList = () => {
       )}
 
       {/* ----------------------------------------------- */}
-      {/* Details Modal */}
+      {/* Purchase Details Modal */}
       {/* ----------------------------------------------- */}
 
-      {showDetailsModal && selectedPurchase && (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+      {showDetailsModal && selectedPurchase && (() => {
+        const total = toNumber(selectedPurchase.totalAmount);
+        const paid = getPaidAmount(selectedPurchase);
+        const outstanding = getOutstandingAmount(selectedPurchase);
+        const status = getPaymentStatus(selectedPurchase);
+        const payments = Array.isArray(selectedPurchase.payments)
+          ? selectedPurchase.payments
+          : [];
 
-          <div className="bg-white rounded-2xl shadow-2xl max-w-3xl w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 relative">
+        return (
+          <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
 
-            <button
-              onClick={() => {
-                setShowDetailsModal(false);
-                setSelectedPurchase(null);
-              }}
-              className="absolute top-3 right-3 sm:top-4 sm:right-4 text-gray-400 hover:text-gray-600"
-            >
-              <X size={24} />
-            </button>
+            <div className="bg-white rounded-2xl shadow-2xl max-w-4xl w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 relative">
 
-            <h2 className="text-xl sm:text-2xl font-bold mb-4 text-gray-800">
-              Purchase Details
-            </h2>
+              <button
+                onClick={() => {
+                  if (paymentLoading) return;
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6 bg-gray-50 p-4 rounded-lg">
+                  setShowDetailsModal(false);
+                  setSelectedPurchase(null);
+                  setShowPaymentForm(false);
+                }}
+                disabled={paymentLoading}
+                className="absolute top-3 right-3 sm:top-4 sm:right-4 text-gray-400 hover:text-gray-600 disabled:opacity-50"
+              >
+                <X size={24} />
+              </button>
 
-              <div>
-                <p className="text-sm text-gray-500">Invoice</p>
-                <p className="font-semibold">
-                  {selectedPurchase.invoiceNo || '-'}
-                </p>
-              </div>
+              <h2 className="text-xl sm:text-2xl font-bold mb-1 text-gray-800">
+                Purchase Details
+              </h2>
 
-              <div>
-                <p className="text-sm text-gray-500">Supplier</p>
-                <p className="font-semibold">
-                  {selectedPurchase.supplier || '-'}
-                </p>
-              </div>
+              <p className="text-sm text-gray-500 mb-5">
+                Invoice: {selectedPurchase.invoiceNo || '-'}
+              </p>
 
-              <div>
-                <p className="text-sm text-gray-500">Date</p>
-                <p className="font-semibold">
-                  {formatDate(selectedPurchase.purchaseDate)}
-                </p>
-              </div>
+              {/* Purchase information */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6 bg-gray-50 p-4 rounded-lg">
 
-              <div>
-                <p className="text-sm text-gray-500">Total Amount</p>
-                <p className="text-xl sm:text-2xl font-bold text-amber-600">
-                  ৳{formatMoney(selectedPurchase.totalAmount)}
-                </p>
-              </div>
-
-              {selectedPurchase.notes && (
-                <div className="col-span-1 sm:col-span-2">
-                  <p className="text-sm text-gray-500">Notes</p>
-                  <p className="text-sm">
-                    {selectedPurchase.notes}
+                <div>
+                  <p className="text-sm text-gray-500">Supplier</p>
+                  <p className="font-semibold">
+                    {selectedPurchase.supplier || '-'}
                   </p>
                 </div>
-              )}
 
-            </div>
+                <div>
+                  <p className="text-sm text-gray-500">Purchase Date</p>
+                  <p className="font-semibold">
+                    {formatDate(selectedPurchase.purchaseDate)}
+                  </p>
+                </div>
 
-            <h3 className="text-lg font-semibold text-gray-700 mb-3">
-              Items
-            </h3>
+                <div>
+                  <p className="text-sm text-gray-500">Total Amount</p>
+                  <p className="text-xl font-bold text-gray-800">
+                    ৳{formatMoney(total)}
+                  </p>
+                </div>
 
-            <div className="overflow-x-auto">
-              <table className="min-w-full divide-y divide-gray-200">
+                <div>
+                  <p className="text-sm text-gray-500">Payment Status</p>
+                  <span
+                    className={`inline-flex mt-1 px-3 py-1 rounded-full border text-xs font-semibold ${getPaymentStatusStyle(status)}`}
+                  >
+                    {getPaymentStatusLabel(status)}
+                  </span>
+                </div>
 
-                <thead className="bg-gray-50">
-                  <tr>
-                    <th className="px-3 sm:px-4 py-2 sm:py-3 text-left text-xs font-medium text-gray-500 uppercase">
-                      Type
-                    </th>
+                {selectedPurchase.notes && (
+                  <div className="col-span-1 sm:col-span-2">
+                    <p className="text-sm text-gray-500">Notes</p>
+                    <p className="text-sm">
+                      {selectedPurchase.notes}
+                    </p>
+                  </div>
+                )}
 
-                    <th className="px-3 sm:px-4 py-2 sm:py-3 text-left text-xs font-medium text-gray-500 uppercase">
-                      Item
-                    </th>
+              </div>
 
-                    <th className="px-3 sm:px-4 py-2 sm:py-3 text-right text-xs font-medium text-gray-500 uppercase">
-                      Qty
-                    </th>
+              {/* Payment summary */}
+              <div className="mb-6">
+                <div className="flex items-center gap-2 mb-3">
+                  <Wallet size={19} className="text-amber-600" />
 
-                    <th className="px-3 sm:px-4 py-2 sm:py-3 text-right text-xs font-medium text-gray-500 uppercase">
-                      Unit Cost
-                    </th>
+                  <h3 className="text-lg font-semibold text-gray-800">
+                    Payment Summary
+                  </h3>
+                </div>
 
-                    <th className="px-3 sm:px-4 py-2 sm:py-3 text-right text-xs font-medium text-gray-500 uppercase">
-                      Total
-                    </th>
-                  </tr>
-                </thead>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
 
-                <tbody className="divide-y divide-gray-200">
+                  <div className="rounded-xl border border-gray-200 p-4">
+                    <p className="text-xs text-gray-500 uppercase">
+                      Total Amount
+                    </p>
 
-                  {(selectedPurchase.items || []).map((item, index) => {
-                    const itemName = getItemDisplayName(
-                      item.itemType,
-                      item.item
-                    );
+                    <p className="text-xl font-bold text-gray-800 mt-1">
+                      ৳{formatMoney(total)}
+                    </p>
+                  </div>
 
-                    const unit = item.itemType === 'RawMaterial'
-                      ? 'ml'
-                      : 'pcs';
+                  <div className="rounded-xl border border-green-200 bg-green-50 p-4">
+                    <p className="text-xs text-green-700 uppercase">
+                      Paid Amount
+                    </p>
 
-                    return (
-                      <tr key={item._id || index}>
+                    <p className="text-xl font-bold text-green-700 mt-1">
+                      ৳{formatMoney(paid)}
+                    </p>
+                  </div>
 
-                        <td className="px-3 sm:px-4 py-2 sm:py-3">
-                          <span
-                            className={`px-2 py-1 rounded-full text-xs font-medium ${
-                              item.itemType === 'RawMaterial'
-                                ? 'bg-amber-100 text-amber-700'
-                                : 'bg-blue-100 text-blue-700'
-                            }`}
+                  <div className="rounded-xl border border-red-200 bg-red-50 p-4">
+                    <p className="text-xs text-red-700 uppercase">
+                      Outstanding
+                    </p>
+
+                    <p className="text-xl font-bold text-red-700 mt-1">
+                      ৳{formatMoney(outstanding)}
+                    </p>
+                  </div>
+
+                </div>
+
+                {/* Payment progress */}
+                <div className="mt-4">
+                  <div className="flex justify-between text-xs text-gray-500 mb-2">
+                    <span>Payment progress</span>
+
+                    <span>
+                      {total > 0
+                        ? `${Math.min(100, (paid / total) * 100).toFixed(1)}%`
+                        : '0%'}
+                    </span>
+                  </div>
+
+                  <div className="w-full bg-gray-100 rounded-full h-2.5 overflow-hidden">
+                    <div
+                      className="bg-green-500 h-2.5 rounded-full transition-all"
+                      style={{
+                        width: `${total > 0
+                          ? Math.min(100, (paid / total) * 100)
+                          : 0}%`
+                      }}
+                    />
+                  </div>
+                </div>
+
+                {/* Add payment button */}
+                {outstanding > 0.001 && !showPaymentForm && (
+                  <button
+                    onClick={openPaymentForm}
+                    className="mt-4 w-full sm:w-auto inline-flex items-center justify-center gap-2 bg-green-600 text-white px-5 py-2.5 rounded-lg hover:bg-green-700 transition text-sm font-medium"
+                  >
+                    <CreditCard size={18} />
+                    Add Supplier Payment
+                  </button>
+                )}
+
+                {outstanding <= 0.001 && (
+                  <div className="mt-4 flex items-center gap-2 text-green-700 bg-green-50 border border-green-200 rounded-lg p-3 text-sm">
+                    <CheckCircle size={18} />
+                    This purchase has been fully paid.
+                  </div>
+                )}
+
+                {/* Payment form */}
+                {showPaymentForm && (
+                  <form
+                    onSubmit={handlePaymentSubmit}
+                    className="mt-4 border border-green-200 bg-green-50/50 rounded-xl p-4 space-y-4"
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <h4 className="font-semibold text-gray-800">
+                        Record Supplier Payment
+                      </h4>
+
+                      <button
+                        type="button"
+                        onClick={() => setShowPaymentForm(false)}
+                        disabled={paymentLoading}
+                        className="text-gray-400 hover:text-gray-700"
+                      >
+                        <X size={19} />
+                      </button>
+                    </div>
+
+                    <div className="bg-white border border-gray-200 rounded-lg p-3">
+                      <p className="text-xs text-gray-500">
+                        Remaining balance
+                      </p>
+
+                      <p className="text-lg font-bold text-red-600">
+                        ৳{formatMoney(outstanding)}
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">
+                          Payment Amount (৳)
+                        </label>
+
+                        <input
+                          type="number"
+                          min="0.01"
+                          max={outstanding}
+                          step="0.01"
+                          required
+                          value={paymentForm.amount}
+                          onChange={event =>
+                            setPaymentForm(previous => ({
+                              ...previous,
+                              amount: event.target.value
+                            }))
+                          }
+                          placeholder="Enter amount"
+                          className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 outline-none text-sm"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">
+                          Payment Method
+                        </label>
+
+                        <select
+                          value={paymentForm.method}
+                          onChange={event =>
+                            setPaymentForm(previous => ({
+                              ...previous,
+                              method: event.target.value
+                            }))
+                          }
+                          className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 outline-none bg-white text-sm"
+                        >
+                          <option value="Cash">Cash</option>
+                          <option value="Bank">Bank</option>
+                          <option value="Mobile Banking">
+                            Mobile Banking
+                          </option>
+                          <option value="Other">Other</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">
+                          Payment Date
+                        </label>
+
+                        <input
+                          type="date"
+                          required
+                          value={paymentForm.paymentDate}
+                          onChange={event =>
+                            setPaymentForm(previous => ({
+                              ...previous,
+                              paymentDate: event.target.value
+                            }))
+                          }
+                          className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 outline-none text-sm"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">
+                          Note (Optional)
+                        </label>
+
+                        <input
+                          type="text"
+                          value={paymentForm.note}
+                          onChange={event =>
+                            setPaymentForm(previous => ({
+                              ...previous,
+                              note: event.target.value
+                            }))
+                          }
+                          placeholder="Transaction reference or note"
+                          maxLength={250}
+                          className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 outline-none text-sm"
+                        />
+                      </div>
+
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row gap-3 pt-1">
+
+                      <button
+                        type="submit"
+                        disabled={paymentLoading}
+                        className="flex-1 inline-flex justify-center items-center gap-2 bg-green-600 text-white py-2.5 rounded-lg hover:bg-green-700 disabled:opacity-50 text-sm font-medium"
+                      >
+                        <CheckCircle size={17} />
+
+                        {paymentLoading
+                          ? 'Recording Payment...'
+                          : 'Confirm Payment'}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={paymentLoading}
+                        onClick={() => setShowPaymentForm(false)}
+                        className="sm:w-32 px-4 py-2.5 border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-50 text-sm"
+                      >
+                        Cancel
+                      </button>
+
+                    </div>
+                  </form>
+                )}
+              </div>
+
+              {/* Payment history */}
+              <div className="mb-7">
+                <div className="flex items-center gap-2 mb-3">
+                  <History size={19} className="text-blue-600" />
+
+                  <h3 className="text-lg font-semibold text-gray-800">
+                    Payment History
+                  </h3>
+
+                  <span className="text-xs text-gray-500">
+                    ({payments.length})
+                  </span>
+                </div>
+
+                {payments.length > 0 ? (
+                  <div className="overflow-x-auto border border-gray-200 rounded-xl">
+                    <table className="min-w-full divide-y divide-gray-200">
+
+                      <thead className="bg-gray-50">
+                        <tr>
+                          <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">
+                            Date
+                          </th>
+
+                          <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">
+                            Method
+                          </th>
+
+                          <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">
+                            Note
+                          </th>
+
+                          <th className="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase">
+                            Amount
+                          </th>
+                        </tr>
+                      </thead>
+
+                      <tbody className="divide-y divide-gray-200 bg-white">
+                        {payments.map((payment, index) => (
+                          <tr key={payment._id || index}>
+                            <td className="px-4 py-3 text-sm text-gray-600 whitespace-nowrap">
+                              {formatDate(payment.paymentDate)}
+                            </td>
+
+                            <td className="px-4 py-3 text-sm">
+                              <span className="inline-flex px-2 py-1 rounded-md bg-blue-50 text-blue-700 text-xs font-medium">
+                                {payment.method || 'Cash'}
+                              </span>
+                            </td>
+
+                            <td className="px-4 py-3 text-sm text-gray-500">
+                              {payment.note || '-'}
+                            </td>
+
+                            <td className="px-4 py-3 text-right text-sm font-semibold text-green-700 whitespace-nowrap">
+                              ৳{formatMoney(payment.amount)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+
+                      <tfoot className="bg-gray-50">
+                        <tr>
+                          <td
+                            colSpan="3"
+                            className="px-4 py-3 text-right text-sm font-semibold text-gray-700"
                           >
-                            {item.itemType === 'RawMaterial'
-                              ? 'Oil'
-                              : 'Bottle'}
-                          </span>
-                        </td>
+                            Total Paid
+                          </td>
 
-                        <td className="px-3 sm:px-4 py-2 sm:py-3 text-sm">
-                          {itemName}
-                        </td>
+                          <td className="px-4 py-3 text-right text-sm font-bold text-green-700">
+                            ৳{formatMoney(paid)}
+                          </td>
+                        </tr>
+                      </tfoot>
 
-                        <td className="px-3 sm:px-4 py-2 sm:py-3 text-right text-sm">
-                          {toNumber(item.quantity)} {unit}
-                        </td>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="text-center py-8 bg-gray-50 border border-dashed border-gray-300 rounded-xl">
+                    <History size={28} className="mx-auto text-gray-300 mb-2" />
 
-                        <td className="px-3 sm:px-4 py-2 sm:py-3 text-right text-sm">
-                          ৳{formatMoney(item.costPerUnit)}
-                        </td>
+                    <p className="text-sm font-medium text-gray-600">
+                      No payment history available
+                    </p>
 
-                        <td className="px-3 sm:px-4 py-2 sm:py-3 text-right font-semibold text-sm">
-                          ৳{formatMoney(item.totalCost)}
-                        </td>
+                    <p className="text-xs text-gray-400 mt-1">
+                      Supplier payments will appear here after recording.
+                    </p>
+                  </div>
+                )}
+              </div>
 
+              {/* Purchase items */}
+              <h3 className="text-lg font-semibold text-gray-700 mb-3">
+                Purchased Items
+              </h3>
+
+              <div className="overflow-x-auto border border-gray-200 rounded-xl">
+                <table className="min-w-full divide-y divide-gray-200">
+
+                  <thead className="bg-gray-50">
+                    <tr>
+                      <th className="px-3 sm:px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">
+                        Type
+                      </th>
+
+                      <th className="px-3 sm:px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">
+                        Item
+                      </th>
+
+                      <th className="px-3 sm:px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase">
+                        Qty
+                      </th>
+
+                      <th className="px-3 sm:px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase">
+                        Unit Cost
+                      </th>
+
+                      <th className="px-3 sm:px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase">
+                        Total
+                      </th>
+                    </tr>
+                  </thead>
+
+                  <tbody className="divide-y divide-gray-200">
+
+                    {(selectedPurchase.items || []).map((item, index) => {
+                      const itemName = getItemDisplayName(
+                        item.itemType,
+                        item.item
+                      );
+
+                      const unit = item.itemType === 'RawMaterial'
+                        ? 'ml'
+                        : 'pcs';
+
+                      return (
+                        <tr key={item._id || index}>
+
+                          <td className="px-3 sm:px-4 py-3">
+                            <span
+                              className={`px-2 py-1 rounded-full text-xs font-medium ${
+                                item.itemType === 'RawMaterial'
+                                  ? 'bg-amber-100 text-amber-700'
+                                  : 'bg-blue-100 text-blue-700'
+                              }`}
+                            >
+                              {item.itemType === 'RawMaterial'
+                                ? 'Oil'
+                                : 'Bottle'}
+                            </span>
+                          </td>
+
+                          <td className="px-3 sm:px-4 py-3 text-sm">
+                            {itemName}
+                          </td>
+
+                          <td className="px-3 sm:px-4 py-3 text-right text-sm whitespace-nowrap">
+                            {toNumber(item.quantity)} {unit}
+                          </td>
+
+                          <td className="px-3 sm:px-4 py-3 text-right text-sm whitespace-nowrap">
+                            ৳{formatMoney(item.costPerUnit)}
+                          </td>
+
+                          <td className="px-3 sm:px-4 py-3 text-right font-semibold text-sm whitespace-nowrap">
+                            ৳{formatMoney(item.totalCost)}
+                          </td>
+
+                        </tr>
+                      );
+                    })}
+
+                    {(!selectedPurchase.items ||
+                      selectedPurchase.items.length === 0) && (
+                      <tr>
+                        <td
+                          colSpan="5"
+                          className="text-center py-6 text-gray-400"
+                        >
+                          No purchase items found
+                        </td>
                       </tr>
-                    );
-                  })}
+                    )}
 
-                  {(!selectedPurchase.items ||
-                    selectedPurchase.items.length === 0) && (
+                  </tbody>
+
+                  <tfoot className="bg-gray-50">
                     <tr>
                       <td
-                        colSpan="5"
-                        className="text-center py-6 text-gray-400"
+                        colSpan="4"
+                        className="px-4 py-3 text-right font-semibold text-gray-700"
                       >
-                        No purchase items found
+                        Purchase Total
+                      </td>
+
+                      <td className="px-4 py-3 text-right font-bold text-amber-600">
+                        ৳{formatMoney(total)}
                       </td>
                     </tr>
-                  )}
+                  </tfoot>
 
-                </tbody>
-              </table>
+                </table>
+              </div>
+
+              <div className="flex justify-end mt-5">
+                <button
+                  onClick={() => {
+                    if (paymentLoading) return;
+
+                    setShowDetailsModal(false);
+                    setSelectedPurchase(null);
+                    setShowPaymentForm(false);
+                  }}
+                  disabled={paymentLoading}
+                  className="px-5 py-2 border border-gray-300 rounded-lg hover:bg-gray-50 text-sm"
+                >
+                  Close
+                </button>
+              </div>
+
             </div>
-
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* ----------------------------------------------- */}
       {/* Edit Purchase Modal */}
