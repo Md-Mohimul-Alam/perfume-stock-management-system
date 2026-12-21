@@ -1,5 +1,5 @@
+
 import {
-  BrowserRouter,
   Navigate,
   Route,
   Routes,
@@ -45,7 +45,7 @@ import Orders from './pages/Orders/Orders';
 
 function App() {
   return (
-    <BrowserRouter>
+    <>
       {/* ========================================
           TOASTS
       ======================================== */}
@@ -58,6 +58,7 @@ function App() {
       />
 
       <Routes>
+
         {/* ========================================
             PUBLIC ROUTES
         ======================================== */}
@@ -159,6 +160,7 @@ function App() {
             </PrivateRoute>
           }
         >
+
           {/* ====================================
               DASHBOARD
           ===================================== */}
@@ -292,6 +294,7 @@ function App() {
             path="wastage/new"
             element={<WastageForm />}
           />
+
         </Route>
 
         {/* ========================================
@@ -307,8 +310,9 @@ function App() {
             />
           }
         />
+
       </Routes>
-    </BrowserRouter>
+    </>
   );
 }
 
